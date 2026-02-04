@@ -1,0 +1,297 @@
+name: Deploy Power Platform Network Injection
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - tst
+          - acc
+          - prd
+
+env:
+  # Common Variables
+  TENANT_ID: "[tenantid]"                                                    # The id of your azure tenant
+  RSG_CONNECTIVITY_WEU: "rg-pp-poc-*env*-weu-01"                             # can be any value but must include *env* to be replaced
+  RSG_CONNECTIVITY_NEU: "rg-pp-poc-*env*-neu-01"                             # can be any value but must include *env* to be replaced
+  RSG_SH_WEU: "rg-pp-poc-kv-*env*-weu-01"                                    # can be any value but must include *env* to be replaced
+  VNET_NAME_VARIABLE_WEU: "vnet-*env*-weu-01"                                # can be any value but must include *env* to be replaced
+  VNET_NAME_VARIABLE_NEU: "vnet-*env*-neu-01"                                # can be any value but must include *env* to be replaced
+  LOCATION_WEU: "westeurope"
+  LOCATION_NEU: "northeurope"
+  PEERING_WEU: "peering-weu-neu-*env*-01"                                    # can be any value but must include *env* to be replaced
+  PEERING_NEU: "peering-neu-weu-*env*-01"                                    # can be any value but must include *env* to be replaced
+  SNET_PP_WEU: "snet-pp-*env*-weu-01"                                        # can be any value but must include *env* to be replaced
+  SNET_PP_NEU: "snet-pp-*env*-neu-01"                                        # can be any value but must include *env* to be replaced
+  SNET_PE_WEU: "snet-pe-*env*-weu-01"                                        # can be any value but must include *env* to be replaced
+  SNET_SH_WEU: "snet-sh-*env*-weu-01"                                        # can be any value but must include *env* to be replaced
+  SUBNET_SEARCH_STRING_PP: "*/subnets/snet-pp-*"                             # need to match the subnet name
+  SUBNET_SEARCH_STRING_PE: "*/subnets/snet-pe-*"                             # need to match the subnet name
+  KEYVAULT_NAME: "kv-pp-poc-*env*-weu-01"                                    # must be globally unique, can be any value but must include *env* to be replaced
+  NSG_PE_WEU: "nsg-pe-*env*-weu-01"                                          # can be any value but must include *env* to be replaced
+  NSG_PP_WEU: "nsg-pp-*env*-weu-01"                                          # can be any value but must include *env* to be replaced
+  NSG_PP_NEU: "nsg-pp-*env*-weu-01"                                          # can be any value but must include *env* to be replaced
+  NSG_SH_WEU: "nsg-sh-*env*-weu-01"                                          # can be any value but must include *env* to be replaced
+  ROLE_ASSIGNMENTS_KV: "[{principalId:'[objectid of user reading keyvault]',roleDefinitionIdOrName:'4633458b-17de-408a-b874-0445c86b69e6',principalType:'User'}]"
+  DEFAULT_SECRETS: "[{name:'mysecret',value:'Can you read me from PP?'}]"
+
+jobs:
+  deploy:
+    name: "Deploy ${{ github.event.inputs.environment }} environment"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set environment-specific variables
+        id: env-vars
+        shell: pwsh
+        run: |
+          $environment = "${{ github.event.inputs.environment }}"
+          
+          switch ($environment) {
+              'dev' { 
+                  $envLetter = 'd'
+                  $subscriptionId = "${{ secrets.SUBSCRIPTION_ID_DEV }}"
+                  $powerPlatformEnvironmentId = "${{ secrets.POWERPLATFORM_ENV_ID_DEV }}"
+                  $addressPrefix = "10.0.0."
+                  $objectIdEntPolReader = "${{ secrets.OBJECT_ID_ENTPOL_READER_DEV }}"
+              }
+              'tst' { 
+                  $envLetter = 't'
+                  $subscriptionId = "${{ secrets.SUBSCRIPTION_ID_TST }}"
+                  $powerPlatformEnvironmentId = "${{ secrets.POWERPLATFORM_ENV_ID_TST }}"
+                  $addressPrefix = "10.0.1."
+                  $objectIdEntPolReader = "${{ secrets.OBJECT_ID_ENTPOL_READER_TST }}"
+              }
+              'acc' { 
+                  $envLetter = 'a'
+                  $subscriptionId = "${{ secrets.SUBSCRIPTION_ID_ACC }}"
+                  $powerPlatformEnvironmentId = "${{ secrets.POWERPLATFORM_ENV_ID_ACC }}"
+                  $addressPrefix = "10.0.2."
+                  $objectIdEntPolReader = "${{ secrets.OBJECT_ID_ENTPOL_READER_ACC }}"
+              }
+              'prd' { 
+                  $envLetter = 'p'
+                  $subscriptionId = "${{ secrets.SUBSCRIPTION_ID_PRD }}"
+                  $powerPlatformEnvironmentId = "${{ secrets.POWERPLATFORM_ENV_ID_PRD }}"
+                  $addressPrefix = "10.0.3."
+                  $objectIdEntPolReader = "${{ secrets.OBJECT_ID_ENTPOL_READER_PRD }}"
+              }
+          }
+          
+          # Replace *env* with environment letter
+          $rsgConnectivityWEU = "${{ env.RSG_CONNECTIVITY_WEU }}" -replace '\*env\*', $envLetter
+          $rsgConnectivityNEU = "${{ env.RSG_CONNECTIVITY_NEU }}" -replace '\*env\*', $envLetter
+          $rsgSHWEU = "${{ env.RSG_SH_WEU }}" -replace '\*env\*', $envLetter
+          $vNetNameVariableWEU = "${{ env.VNET_NAME_VARIABLE_WEU }}" -replace '\*env\*', $envLetter
+          $vNetNameVariableNEU = "${{ env.VNET_NAME_VARIABLE_NEU }}" -replace '\*env\*', $envLetter
+          $peeringWEU = "${{ env.PEERING_WEU }}" -replace '\*env\*', $envLetter
+          $peeringNEU = "${{ env.PEERING_NEU }}" -replace '\*env\*', $envLetter
+          $sNetPPWEU = "${{ env.SNET_PP_WEU }}" -replace '\*env\*', $envLetter
+          $sNetPPNEU = "${{ env.SNET_PP_NEU }}" -replace '\*env\*', $envLetter
+          $sNetPEWEU = "${{ env.SNET_PE_WEU }}" -replace '\*env\*', $envLetter
+          $sNetSHWEU = "${{ env.SNET_SH_WEU }}" -replace '\*env\*', $envLetter
+          $keyvaultName = "${{ env.KEYVAULT_NAME }}" -replace '\*env\*', $envLetter
+          $nsgPeWEU = "${{ env.NSG_PE_WEU }}" -replace '\*env\*', $envLetter
+          $nsgPpWEU = "${{ env.NSG_PP_WEU }}" -replace '\*env\*', $envLetter
+          $nsgPpNEU = "${{ env.NSG_PP_NEU }}" -replace '\*env\*', $envLetter
+          $nsgShWEU = "${{ env.NSG_SH_WEU }}" -replace '\*env\*', $envLetter
+          
+          # Output to GitHub environment
+          echo "SUBSCRIPTION_ID=$subscriptionId" >> $env:GITHUB_OUTPUT
+          echo "RSG_CONNECTIVITY_WEU=$rsgConnectivityWEU" >> $env:GITHUB_OUTPUT
+          echo "RSG_CONNECTIVITY_NEU=$rsgConnectivityNEU" >> $env:GITHUB_OUTPUT
+          echo "RSG_SH_WEU=$rsgSHWEU" >> $env:GITHUB_OUTPUT
+          echo "VNET_NAME_VARIABLE_WEU=$vNetNameVariableWEU" >> $env:GITHUB_OUTPUT
+          echo "VNET_NAME_VARIABLE_NEU=$vNetNameVariableNEU" >> $env:GITHUB_OUTPUT
+          echo "PEERING_WEU=$peeringWEU" >> $env:GITHUB_OUTPUT
+          echo "PEERING_NEU=$peeringNEU" >> $env:GITHUB_OUTPUT
+          echo "POWERPLATFORM_ENV_ID=$powerPlatformEnvironmentId" >> $env:GITHUB_OUTPUT
+          echo "SNET_PP_WEU=$sNetPPWEU" >> $env:GITHUB_OUTPUT
+          echo "SNET_PP_NEU=$sNetPPNEU" >> $env:GITHUB_OUTPUT
+          echo "SNET_PE_WEU=$sNetPEWEU" >> $env:GITHUB_OUTPUT
+          echo "SNET_SH_WEU=$sNetSHWEU" >> $env:GITHUB_OUTPUT
+          echo "KEYVAULT_NAME=$keyvaultName" >> $env:GITHUB_OUTPUT
+          echo "NSG_PE_WEU=$nsgPeWEU" >> $env:GITHUB_OUTPUT
+          echo "NSG_PP_WEU=$nsgPpWEU" >> $env:GITHUB_OUTPUT
+          echo "NSG_PP_NEU=$nsgPpNEU" >> $env:GITHUB_OUTPUT
+          echo "NSG_SH_WEU=$nsgShWEU" >> $env:GITHUB_OUTPUT
+          echo "ADDRESS_PREFIX=$addressPrefix" >> $env:GITHUB_OUTPUT
+          echo "OBJECT_ID_ENTPOL_READER=$objectIdEntPolReader" >> $env:GITHUB_OUTPUT
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ steps.env-vars.outputs.SUBSCRIPTION_ID }}
+
+      - name: Register Resource Provider
+        shell: pwsh
+        run: |
+          az config set bicep.use_binary_from_path=false
+          $RPStatus = az provider list --query "[?namespace=='Microsoft.PowerPlatform'].{Provider:namespace, RegistrationState:registrationState}" | ConvertFrom-Json | Select-Object -ExpandProperty RegistrationState
+          if ($RPStatus -ne "Registered") {
+              Write-Host "Registering resource provider Microsoft.PowerPlatform..."
+              az provider register --namespace Microsoft.PowerPlatform --wait
+          } else {
+              Write-Host "Resource provider Microsoft.PowerPlatform is already registered."
+          }
+
+      - name: Deploy Resource Groups
+        shell: pwsh
+        run: |
+          echo "locationWEU: ${{ env.LOCATION_WEU }}"
+          echo "rsgConnectivityWEU: ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }}"
+          
+          az deployment sub create --name devconnrgweu --location ${{ env.LOCATION_WEU }} --parameters ./parameters/common/rsgConnectivityWEU.bicepparam name="${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }}" 
+          az deployment sub create --name devconnrgneu --parameters ./parameters/common/rsgConnectivityNEU.bicepparam --location ${{ env.LOCATION_NEU }} --parameters name="${{ steps.env-vars.outputs.RSG_CONNECTIVITY_NEU }}" 
+          az deployment sub create --name devshrgweu   --parameters ./parameters/common/rsgSharedWEU.bicepparam --location ${{ env.LOCATION_WEU }} --parameters name="${{ steps.env-vars.outputs.RSG_SH_WEU }}" 
+
+      - name: Deploy Network Security Groups
+        id: nsg
+        shell: pwsh
+        run: |
+          $nsg1 = az deployment group create --name nsgvNetPPWEU --parameters ./parameters/common/nsg-pp-weu.bicepparam --parameters name=${{ steps.env-vars.outputs.NSG_PP_WEU }} `
+                                              --resource-group ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} | ConvertFrom-Json | `
+                                              Select-Object -ExpandProperty properties | `
+                                              Select-Object -ExpandProperty outputResources | `
+                                              Select-Object -ExpandProperty id
+
+          $nsg2 = az deployment group create --name nsgvNetPPNEU --parameters ./parameters/common/nsg-pp-neu.bicepparam --parameters name=${{ steps.env-vars.outputs.NSG_PP_NEU }} `
+                                              --resource-group ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_NEU }} | ConvertFrom-Json | `
+                                              Select-Object -ExpandProperty properties | `
+                                              Select-Object -ExpandProperty outputResources | `
+                                              Select-Object -ExpandProperty id
+
+          $nsg3 = az deployment group create --name nsgvNetSHWEU --parameters ./parameters/common/nsg-sh-weu.bicepparam --parameters name=${{ steps.env-vars.outputs.NSG_SH_WEU }} `
+                                              --resource-group ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} | ConvertFrom-Json | `
+                                              Select-Object -ExpandProperty properties | `
+                                              Select-Object -ExpandProperty outputResources | `
+                                              Select-Object -ExpandProperty id
+
+          $nsg4 = az deployment group create --name nsgvNetPEWEU --parameters ./parameters/common/nsg-pe-weu.bicepparam --parameters name=${{ steps.env-vars.outputs.NSG_PE_WEU }} `
+                                              --resource-group ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} | ConvertFrom-Json | `
+                                              Select-Object -ExpandProperty properties | `
+                                              Select-Object -ExpandProperty outputResources | `
+                                              Select-Object -ExpandProperty id
+
+          echo "NSGID1=$nsg1" >> $env:GITHUB_OUTPUT
+          echo "NSGID2=$nsg2" >> $env:GITHUB_OUTPUT
+          echo "NSGID3=$nsg3" >> $env:GITHUB_OUTPUT
+          echo "NSGID4=$nsg4" >> $env:GITHUB_OUTPUT
+
+      - name: Deploy Virtual Networks
+        id: vnet
+        shell: pwsh
+        run: |
+          $vnetWeu = az deployment group create --name vNetWEU `
+                      --parameters ./parameters/common/vNetWEU.bicepparam `
+                      --parameters name=${{ steps.env-vars.outputs.VNET_NAME_VARIABLE_WEU }} `
+                      --resource-group ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} `
+                      | ConvertFrom-Json | Select-Object -ExpandProperty properties | `
+                      Select-Object -ExpandProperty outputResources | `
+                      Select-Object -ExpandProperty id 
+
+          $vnetNeu = az deployment group create --name vNetNEU `
+                      --parameters ./parameters/common/vNetNEU.bicepparam `
+                      --parameters name=${{ steps.env-vars.outputs.VNET_NAME_VARIABLE_NEU }} `
+                      --resource-group ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_NEU }} `
+                      | ConvertFrom-Json | Select-Object -ExpandProperty properties | `
+                      Select-Object -ExpandProperty outputResources | `
+                      Select-Object -ExpandProperty id 
+
+          $vnetWeuId     = $vnetWeu | Select-Object -First 1
+          $vnetNeuId     = $vnetNeu | Select-Object -First 1
+          $peSubnetId    = $vnetWeu | Where-Object {$_ -like "${{ env.SUBNET_SEARCH_STRING_PE }}"}
+          $ppWeuSubnetId = $vnetWeu | Where-Object {$_ -like "${{ env.SUBNET_SEARCH_STRING_PP }}"}
+          $ppNeuSubnetId = $vnetNeu | Where-Object {$_ -like "${{ env.SUBNET_SEARCH_STRING_PP }}"}
+
+          echo "VNETWEUID=$vnetWeuId" >> $env:GITHUB_OUTPUT
+          echo "VNETNEUID=$vnetNeuId" >> $env:GITHUB_OUTPUT
+          echo "PPNETWEUID=$ppWeuSubnetId" >> $env:GITHUB_OUTPUT
+          echo "PPSNETNEUID=$ppNeuSubnetId" >> $env:GITHUB_OUTPUT
+          echo "PESNETWEUID=$peSubnetId" >> $env:GITHUB_OUTPUT
+
+      - name: Deploy Enterprise Policy
+        id: entpolicy
+        shell: pwsh
+        run: |
+          $environment = "${{ github.event.inputs.environment }}"
+          $entPolicy = az resource show -g ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} --resource-type "Microsoft.PowerPlatform/enterprisePolicies" --name "ep-europe-$environment-3" --query "id" -o tsv 2>$null
+          if (!$entPolicy) {
+            Write-Output "Enterprise Policy not found, creating a new one..."
+            $entPolicy = az deployment group create --name entpolEU --debug --parameters ./parameters/common/entpolEU.bicepparam -g ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} --parameters environment="$environment-3" `
+              | ConvertFrom-Json | Select-Object -ExpandProperty properties | `
+              Select-Object -ExpandProperty outputResources | `
+              Select-Object -ExpandProperty id -First 1
+          } else {
+            Write-Output "Enterprise Policy already exists."
+          }
+          echo "ENTPOLICYID=$entPolicy" >> $env:GITHUB_OUTPUT
+
+          # Grant Reader role to the enterprise policy
+          az role assignment create --assignee ${{ steps.env-vars.outputs.OBJECT_ID_ENTPOL_READER }} --role Reader --scope $entPolicy
+
+      - name: Create VNet Peering WEU-NEU
+        shell: pwsh
+        run: |
+          az network vnet peering create -g ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} -n ${{ steps.env-vars.outputs.PEERING_WEU }} --vnet-name ${{ steps.env-vars.outputs.VNET_NAME_VARIABLE_WEU }} --remote-vnet ${{ steps.vnet.outputs.VNETNEUID }} --allow-vnet-access
+          az network vnet peering create -g ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_NEU }} -n ${{ steps.env-vars.outputs.PEERING_NEU }} --vnet-name ${{ steps.env-vars.outputs.VNET_NAME_VARIABLE_NEU }} --remote-vnet ${{ steps.vnet.outputs.VNETWEUID }} --allow-vnet-access
+
+      - name: Deploy Keyvault
+        id: keyvault
+        shell: pwsh
+        run: |
+          $roleAssignmentsKV = '${{ env.ROLE_ASSIGNMENTS_KV }}' | ConvertFrom-Json | ConvertTo-Json -AsArray
+          $defaultSecrets = '${{ env.DEFAULT_SECRETS }}' | ConvertFrom-Json | ConvertTo-Json -AsArray
+
+          $KeyVaultWEUId = az deployment group create --name KV --parameters ./parameters/common/kvWEU.bicepparam `
+                                                  --parameters name=${{ steps.env-vars.outputs.KEYVAULT_NAME }} `
+                                                  --resource-group ${{ steps.env-vars.outputs.RSG_SH_WEU }} `
+                                                  --parameters roleAssignments=$roleAssignmentsKV `
+                                                  --parameters secrets=$defaultSecrets | `
+                                                  ConvertFrom-Json | Select-Object -ExpandProperty properties | `
+                                                  Select-Object -ExpandProperty outputResources | `
+                                                  Select-Object -ExpandProperty id -First 1
+          echo "KVWEUID=$KeyVaultWEUId" >> $env:GITHUB_OUTPUT
+
+      - name: Deploy Private DNS Zones
+        id: privdns
+        shell: pwsh
+        run: |
+          $keyVaultZone = az deployment group create --name privdnskv --parameters ./parameters/common/privDnsZoneKeyvaultWEU.bicepparam `
+                                                      --resource-group ${{ steps.env-vars.outputs.RSG_CONNECTIVITY_WEU }} | `
+                                                      ConvertFrom-Json | Select-Object -ExpandProperty properties | `
+                                                      Select-Object -ExpandProperty outputResources | `
+                                                      Select-Object -ExpandProperty id -First 1
+          echo "KVZONEID=$keyVaultZone" >> $env:GITHUB_OUTPUT
+
+      - name: Deploy Private Endpoints
+        shell: pwsh
+        run: |
+          az deployment group create --name pekeyvault --parameters ./parameters/common/peKeyvaultWEU.bicepparam --resource-group ${{ steps.env-vars.outputs.RSG_SH_WEU }} --parameters subnetResourceId=${{ steps.vnet.outputs.PESNETWEUID }} --parameters name=pe-${{ steps.env-vars.outputs.KEYVAULT_NAME }}
+
+      - name: Link Power Platform Enterprise Policy
+        shell: pwsh
+        run: |
+          $powerPlatformAdminApiToken = az account get-access-token --resource https://api.bap.microsoft.com/ --query accessToken --output tsv 
+
+          $body = [pscustomobject]@{
+            "SystemId" = az resource show --ids ${{ steps.entpolicy.outputs.ENTPOLICYID }} --query "properties.systemId" -o tsv
+          }
+
+          $linkEnterprisePolicyUri = "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/environments/${{ steps.env-vars.outputs.POWERPLATFORM_ENV_ID }}/enterprisePolicies/NetworkInjection/link?&api-version=2019-10-01"
+          $linkEnterprisePolicyResult = Invoke-WebRequest -Uri $linkEnterprisePolicyUri -Authentication OAuth -Token (ConvertTo-SecureString $powerPlatformAdminApiToken -AsPlainText -Force) -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json) -UseBasicParsing
+          if ($linkEnterprisePolicyResult.StatusCode -eq 200) {
+            Write-Host "Enterprise policy linked to Power Platform environment successfully."
+          } else {
+            Write-Host "Failed to link enterprise policy to Power Platform environment. Status code: $($linkEnterprisePolicyResult.StatusCode)"
+          }
